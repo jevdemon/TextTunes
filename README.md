@@ -10,7 +10,7 @@ A text-only, D-pad driven YouTube Music player for keypad Android phones (built 
 <table border=0>
 <tr><td border=0>
 <img src="screenshots/home.png" alt="TextTunes home screen" width="300">
-</td><td border=0><img src="screenshots/search.png" alt="TextTunes search screen" width="300"></td></tr>
+</td><td border=0><img src="screenshots/search.png" alt="TextTunes search screen" width="300"></td><td border=0><img src="screenshots/playlist.png" alt="TextTunes playlist screen" width="300"></td></tr>
 </table>
 
 A "More…" row at the bottom of a list loads the next page.
