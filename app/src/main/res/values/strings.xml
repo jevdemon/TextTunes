@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TextTunes</string>
+    <string name="key_hint">1 save · 2 playlist · 5 pause · 4/6 skip · 0 queue</string>
+    <string name="search_hint">Type, then OK</string>
+</resources>
