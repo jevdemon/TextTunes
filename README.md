@@ -5,26 +5,13 @@ A text-only, D-pad driven YouTube Music player for keypad Android phones (built 
 - No artwork, no thumbnails, no video: every screen is a list of text rows.
 - Audio-only playback in a background service, so music keeps playing with the phone closed.
 - No Google account, no API key, no Google Play Services.
-<br/>
+
+## Screens
 <table border=0>
 <tr><td border=0>
 <img src="screenshots/home.png" alt="TextTunes home screen" width="300">
 </td><td border=0><img src="screenshots/search.png" alt="TextTunes search screen" width="300"></td></tr>
 </table>
-
-## Screens
-
-```
-TextTunes
-  Search songs     -> type, OK -> song list -> OK plays from that song
-  Search albums    -> album list -> track list -> OK plays the album from that track
-  Search artists   -> artist -> "Songs by ..." + albums & singles
-  Saved songs / Saved albums / Saved artists
-  Playlists
-  Recent searches  (last 10; OK runs it again)
-  Now playing / queue
-  Stop and exit
-```
 
 A "More…" row at the bottom of a list loads the next page.
 
