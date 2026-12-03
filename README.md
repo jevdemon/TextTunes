@@ -7,9 +7,9 @@ A text-only, D-pad driven YouTube Music player for keypad Android phones (built 
 - No Google account, no API key, no Google Play Services.
 <br/>
 <table border=0>
-<tr><td>
+<tr><td border=0>
 <img src="screenshots/home.png" alt="TextTunes home screen" width="300">
-</td><td><img src="screenshots/search.png" alt="TextTunes search screen" width="300"></td></tr>
+</td><td border=0><img src="screenshots/search.png" alt="TextTunes search screen" width="300"></td></tr>
 </table>
 
 ## Screens
