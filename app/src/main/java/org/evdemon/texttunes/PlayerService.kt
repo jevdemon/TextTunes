@@ -39,7 +39,25 @@ class PlayerService : Service() {
         private set
 
     val queue = mutableListOf<Track>()
+
+    /** Queue index of the current song. */
     var index = -1
+        private set
+
+    /**
+     * Play order: positions into [queue]. Identity when shuffle is off; with shuffle on,
+     * the chosen song first and the rest in random order.
+     */
+    val order = mutableListOf<Int>()
+
+    /** Where we are in [order] (0-based). */
+    var position = -1
+        private set
+
+    val shuffle: Boolean get() = Library.shuffle
+
+    /** What the current queue was started from ("album:<url>", "artist:<url>", …), or null. */
+    var source: String? = null
         private set
 
     /** Short message for the now-playing line ("Loading…", errors). Empty when fine. */
@@ -93,15 +111,41 @@ class PlayerService : Service() {
 
     // ---- controls ----
 
-    fun playQueue(tracks: List<Track>, start: Int) {
+    fun playQueue(tracks: List<Track>, start: Int, from: String? = null) {
+        source = from
         queue.clear()
         queue.addAll(tracks)
+        if (start !in queue.indices) return
+        buildOrder(start)
         playIndex(start)
     }
 
+    /** Turns shuffle on or off for the current queue (and remembers it for later queues). */
+    fun setShuffle(on: Boolean) {
+        Library.saveShuffle(on)
+        if (queue.isNotEmpty() && index in queue.indices) {
+            buildOrder(index)
+            position = order.indexOf(index)
+        }
+        changed()
+    }
+
+    /** Rebuilds [order] so [first] keeps playing and everything else follows the shuffle setting. */
+    private fun buildOrder(first: Int) {
+        order.clear()
+        if (Library.shuffle) {
+            order.add(first)
+            order.addAll(queue.indices.filter { it != first }.shuffled())
+        } else {
+            order.addAll(queue.indices)
+        }
+    }
+
+    /** Plays queue entry [i] (for example, chosen on the queue screen). */
     fun playIndex(i: Int) {
         if (i !in queue.indices) return
         index = i
+        position = order.indexOf(i).let { if (it >= 0) it else 0 }
         val token = ++loadToken
         val track = queue[i]
         player.stop()
@@ -136,8 +180,8 @@ class PlayerService : Service() {
     }
 
     fun next() {
-        if (index + 1 in queue.indices) {
-            playIndex(index + 1)
+        if (position + 1 in order.indices) {
+            playIndex(order[position + 1])
         } else {
             changed()
         }
@@ -145,10 +189,10 @@ class PlayerService : Service() {
 
     fun previous() {
         // Like most players: restart the song unless we're near its start
-        if (player.currentPosition > 5000 || index <= 0) {
+        if (player.currentPosition > 5000 || position <= 0) {
             player.seekTo(0)
         } else {
-            playIndex(index - 1)
+            playIndex(order[position - 1])
         }
     }
 
@@ -156,7 +200,10 @@ class PlayerService : Service() {
         loadToken++
         player.stop()
         queue.clear()
+        order.clear()
         index = -1
+        position = -1
+        source = null
         status = ""
         stopForeground(true)
         changed()

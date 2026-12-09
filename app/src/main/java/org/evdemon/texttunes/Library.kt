@@ -30,6 +30,15 @@ object Library {
     val playlists = linkedMapOf<String, MutableList<Track>>()   // insertion order kept
     val recent = mutableListOf<RecentSearch>()                   // newest first
 
+    /** Shuffle play order on/off, remembered between uses. */
+    var shuffle = false
+        private set
+
+    fun saveShuffle(on: Boolean) {
+        shuffle = on
+        save()
+    }
+
     fun init(context: Context) {
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         load()
@@ -112,6 +121,7 @@ object Library {
                     .put("tracks", JSONArray().apply { tracks.forEach { put(trackJson(it)) } }))
             }
         })
+        root.put("shuffle", shuffle)
         root.put("recent", JSONArray().apply {
             recent.forEach { put(JSONObject().put("q", it.query).put("f", it.filter)) }
         })
@@ -130,6 +140,7 @@ object Library {
                 p.optJSONArray("tracks")?.forEachObject { tracks += trackFrom(it) }
                 playlists[p.getString("name")] = tracks
             }
+            shuffle = root.optBoolean("shuffle", false)
             root.optJSONArray("recent")?.forEachObject {
                 recent += RecentSearch(it.getString("q"), it.getString("f"))
             }

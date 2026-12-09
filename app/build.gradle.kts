@@ -22,8 +22,8 @@ android {
         targetSdk {
             version = release(30)
         }
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = 2
+        versionName = "0.2"
     }
 
     buildTypes {
@@ -39,6 +39,11 @@ android {
         encoding = "utf-8"
     }
 
+    lint {
+        // Not distributed on Google Play, so Play's minimum target-SDK rule doesn't apply.
+        // targetSdk stays 30 to match the TCL Flip 2 (Android 11).
+        disable += "ExpiredTargetSdkVersion"
+    }
     packaging {
         resources {
             excludes += setOf("META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*")

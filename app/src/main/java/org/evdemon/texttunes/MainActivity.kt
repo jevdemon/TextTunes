@@ -31,6 +31,7 @@ import org.schabi.newpipe.extractor.search.SearchInfo
 import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubeSearchQueryHandlerFactory
 import org.schabi.newpipe.extractor.stream.StreamInfoItem
 import java.util.concurrent.Executors
+import com.google.android.exoplayer2.Player
 
 /**
  * Text-only, D-pad driven browser: every screen is a list of text rows.
@@ -61,6 +62,7 @@ class MainActivity : Activity() {
         var loading = false
         var playlist: String? = null            // set on a playlist's own screen
         var rebuild: ((Screen) -> Unit)? = null // set on screens built from saved data
+        var sourceKey: String? = null           // identifies this list as a play source
     }
 
     private val stack = ArrayDeque<Screen>()
@@ -81,14 +83,29 @@ class MainActivity : Activity() {
 
     // Deleting a playlist needs 1 pressed twice on it within 3 seconds
     private var pendingDelete: String? = null
+
+    // Last song we moved the highlight to, so we only follow actual song changes
+    private var lastPlayKey: String? = null
     private var pendingDeleteAt = 0L
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             val svc = (binder as PlayerService.LocalBinder).service
             player = svc
-            svc.onChange = { refreshNowPlaying(); if (stack.lastOrNull()?.title == QUEUE) showQueue(replace = true) }
+            svc.onChange = {
+                refreshNowPlaying()
+                updateHint()
+                if (stack.lastOrNull()?.title == QUEUE) showQueue(replace = true)
+                val key = "${svc.source}|${svc.position}|${svc.current?.url}"
+                if (key != lastPlayKey) {
+                    lastPlayKey = key
+                    followPlaying()
+                }
+            }
             refreshNowPlaying()
+            // Coming back to the app: highlight the playing song if it's in this list
+            lastPlayKey = "${svc.source}|${svc.position}|${svc.current?.url}"
+            followPlaying()
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
@@ -157,12 +174,13 @@ class MainActivity : Activity() {
             }
             // No text box on this screen (typing happens in SearchActivity)
             when (event.keyCode) {
-                KeyEvent.KEYCODE_5 -> { player?.togglePause(); return true }
+                KeyEvent.KEYCODE_5 -> { onPlayKey(); return true }
                 KeyEvent.KEYCODE_6 -> { player?.next(); return true }
                 KeyEvent.KEYCODE_4 -> { player?.previous(); return true }
                 KeyEvent.KEYCODE_0 -> { showQueue(); return true }
                 KeyEvent.KEYCODE_1 -> { onSaveKey(); return true }
                 KeyEvent.KEYCODE_2 -> { onPlaylistKey(); return true }
+                KeyEvent.KEYCODE_3 -> { toggleShuffle(); return true }
             }
         }
         return super.dispatchKeyEvent(event)
@@ -227,6 +245,137 @@ class MainActivity : Activity() {
         refresh(screen)
     }
 
+    /** Points [s]'s highlight at the playing song if the list contains it. True if it did. */
+    private fun selectPlaying(s: Screen): Boolean {
+        val url = player?.current?.url ?: return false
+        val row = s.rows.indexOfFirst { (it.ref as? Ref.Song)?.track?.url == url }
+        if (row < 0) return false
+        s.selection = row
+        return true
+    }
+
+    /**
+     * Moves the highlight to the playing song if it's in the list on screen, and redraws
+     * so its "> " marker shows. Other screens keep their highlight where it was.
+     */
+    private fun followPlaying() {
+        val s = stack.lastOrNull() ?: return
+        if (s.title == QUEUE) return  // the queue screen marks and highlights itself
+        val url = player?.current?.url
+        val row = if (url == null) -1 else s.rows.indexOfFirst { (it.ref as? Ref.Song)?.track?.url == url }
+        if (row >= 0) {
+            s.selection = row
+        } else {
+            list.selectedItemPosition.takeIf { it >= 0 }?.let { s.selection = it }
+        }
+        render()
+    }
+
+    /** True when a song is loaded and hasn't finished (so 5 should pause/resume it). */
+    private fun somethingActive(): Boolean {
+        val svc = player ?: return false
+        return svc.current != null && svc.player.playbackState != Player.STATE_ENDED
+    }
+
+    /** The play source the highlighted row stands for (album, artist, playlist or this list). */
+    private fun rowSource(row: Row?, screen: Screen?): String? = when (val ref = row?.ref) {
+        is Ref.Album -> "album:${ref.ref.url}"
+        is Ref.Artist -> "artist:${ref.ref.url}"
+        is Ref.Playlist -> "playlist:${ref.name}"
+        is Ref.Song -> screen?.sourceKey
+        null -> null
+    }
+
+    /** True if 5 on the highlighted row would pause/resume rather than start something. */
+    private fun playKeyPauses(): Boolean {
+        if (!somethingActive()) return false
+        val src = rowSource(selectedRow(), stack.lastOrNull()) ?: return true  // menu rows: pause/resume
+        return src == player?.source
+    }
+
+    /**
+     * Key 5: play the highlighted artist, album, playlist or song list. If that is what's
+     * already playing (or the row isn't playable), pause/resume instead.
+     */
+    private fun onPlayKey() {
+        if (playKeyPauses()) {
+            player?.togglePause()
+            return
+        }
+        val screen = stack.lastOrNull() ?: return
+        val row = selectedRow()
+        when (val ref = row?.ref) {
+            is Ref.Song -> {
+                if (screen.tracks.isEmpty()) { player?.togglePause(); return }
+                val start = if (Library.shuffle) {
+                    screen.tracks.indices.random()
+                } else {
+                    screen.tracks.indexOfFirst { it.url == ref.track.url }.takeIf { it >= 0 } ?: 0
+                }
+                play(screen.tracks.toList(), start, screen.sourceKey)
+            }
+            is Ref.Playlist -> {
+                val tracks = Library.playlists[ref.name]?.toList().orEmpty()
+                if (tracks.isEmpty()) toast("Playlist is empty") else playAll(tracks, "playlist:${ref.name}")
+            }
+            is Ref.Album -> loadAndPlay(ref.ref.name, "album:${ref.ref.url}") {
+                PlaylistInfo.getInfo(yt, ref.ref.url).relatedItems
+            }
+            is Ref.Artist -> loadAndPlay(ref.ref.name, "artist:${ref.ref.url}") {
+                val handler = yt.searchQHFactory.fromQuery(
+                    ref.ref.name, listOf(YoutubeSearchQueryHandlerFactory.MUSIC_SONGS), ""
+                )
+                SearchInfo.getInfo(yt, handler).relatedItems
+            }
+            null -> if (screen.tracks.isNotEmpty()) {
+                // Non-item row on a song list: start the list
+                playAll(screen.tracks.toList(), screen.sourceKey)
+            } else {
+                player?.togglePause()
+            }
+        }
+    }
+
+    /** Plays [tracks] from the start, or from a random song when shuffle is on. */
+    private fun playAll(tracks: List<Track>, from: String?) {
+        if (tracks.isEmpty()) return
+        val start = if (Library.shuffle) tracks.indices.random() else 0
+        play(tracks, start, from)
+    }
+
+    /** Fetches songs off the main thread (album tracks, an artist's songs), then plays them. */
+    private fun loadAndPlay(name: String, from: String, load: () -> List<InfoItem>) {
+        toast("Loading $name…")
+        io.execute {
+            try {
+                val tracks = load().filterIsInstance<StreamInfoItem>()
+                    .map { Track(it.url, it.name, it.uploaderName ?: "", it.duration) }
+                main.post {
+                    if (tracks.isEmpty()) toast("No songs found for $name") else playAll(tracks, from)
+                }
+            } catch (e: Exception) {
+                main.post { toast("Error: ${e.javaClass.simpleName} ${e.message ?: ""}") }
+            }
+        }
+    }
+
+    /** Shuffle only makes sense where there are songs: song lists and the queue. */
+    private fun canShuffleHere(): Boolean {
+        val s = stack.lastOrNull() ?: return false
+        return s.tracks.isNotEmpty() || (s.title == QUEUE && (player?.queue?.isNotEmpty() == true))
+    }
+
+    /** Key 3 on a song list or the queue: shuffle on/off. Applies to the current queue too. */
+    private fun toggleShuffle() {
+        if (!canShuffleHere()) return
+        val on = !Library.shuffle
+        val svc = player
+        if (svc != null) svc.setShuffle(on) else Library.saveShuffle(on)
+        toast(if (on) "Shuffle on" else "Shuffle off")
+        stack.lastOrNull()?.let { refresh(it) }
+        refreshNowPlaying()
+    }
+
     /** Key 2: add the highlighted song to a playlist. */
     private fun onPlaylistKey() {
         val song = selectedRow()?.ref as? Ref.Song
@@ -249,6 +398,7 @@ class MainActivity : Activity() {
 
     private fun push(screen: Screen) {
         stack.lastOrNull()?.selection = list.selectedItemPosition.coerceAtLeast(0)
+        if (screen.title != QUEUE) selectPlaying(screen)
         stack.addLast(screen)
         render()
     }
@@ -281,7 +431,7 @@ class MainActivity : Activity() {
         val row = selectedRow()
         val one = when (val ref = row?.ref) {
             is Ref.Song -> when {
-                screen?.playlist != null -> "1 remove from playlist"
+                screen?.playlist != null -> "1 remove"
                 Library.isSongSaved(ref.track.url) -> "1 remove"
                 else -> "1 save"
             }
@@ -291,7 +441,13 @@ class MainActivity : Activity() {
             null -> null
         }
         val two = if (row?.ref is Ref.Song && screen?.playlist == null) "2 playlist" else null
-        keyHint.text = listOfNotNull(one, two, "5 pause", "4/6 skip", "0 queue").joinToString(" · ")
+        val three = when {
+            !canShuffleHere() -> null
+            Library.shuffle -> "3 no shuffle"
+            else -> "3 shuffle"
+        }
+        val five = if (playKeyPauses() && player?.player?.isPlaying == true) "5 pause" else "5 play"
+        keyHint.text = listOfNotNull(one, two, three, five, "4/6 skip", "0 queue").joinToString(" · ")
     }
 
     private fun showHome() {
@@ -317,6 +473,7 @@ class MainActivity : Activity() {
 
     private fun showSavedSongs() {
         val s = Screen("Saved songs")
+        s.sourceKey = "saved-songs"
         s.rebuild = { sc ->
             sc.rows.clear(); sc.tracks.clear()
             Library.songs.forEach { addTrackRow(sc, it) }
@@ -367,6 +524,7 @@ class MainActivity : Activity() {
     private fun openPlaylist(name: String) {
         val s = Screen(name)
         s.playlist = name
+        s.sourceKey = "playlist:$name"
         s.rebuild = { sc ->
             sc.rows.clear(); sc.tracks.clear()
             Library.playlists[name]?.forEach { addTrackRow(sc, it) }
@@ -448,9 +606,10 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun search(query: String, filter: String, remember: Boolean = true) {
+    private fun search(query: String, filter: String, remember: Boolean = true, source: String? = null) {
         if (remember) Library.addRecent(query, filter)
         val screen = Screen("“$query”")
+        screen.sourceKey = source ?: "search:$filter:$query"
         // fromQuery can throw, so build it on the worker thread inside the loaders
         val handler by lazy { yt.searchQHFactory.fromQuery(query, listOf(filter), "") }
         loadPaged(
@@ -462,6 +621,7 @@ class MainActivity : Activity() {
 
     private fun openAlbum(album: SavedRef) {
         val screen = Screen(listOf(album.name, album.artist).filter { it.isNotBlank() }.joinToString(" — "))
+        screen.sourceKey = "album:${album.url}"
         loadPaged(
             screen,
             first = { PlaylistInfo.getInfo(yt, album.url).let { it.relatedItems to it.nextPage } },
@@ -475,7 +635,8 @@ class MainActivity : Activity() {
         screen.rows += Row({ savedMark(Library.isArtistSaved(artist.url)) + "Songs by ${artist.name}" },
             Ref.Artist(artist)
         ) {
-            search(artist.name, YoutubeSearchQueryHandlerFactory.MUSIC_SONGS, remember = false)
+            search(artist.name, YoutubeSearchQueryHandlerFactory.MUSIC_SONGS, remember = false,
+                source = "artist:${artist.url}")
         }
         // Albums & singles come from the artist's "Releases" tab.
         // `releases` is remembered for this artist only, for its "More…" pages.
@@ -537,7 +698,9 @@ class MainActivity : Activity() {
                     }
                     if (screen.rows.isEmpty()) screen.rows += Row("(nothing found)") {}
                     if (stack.lastOrNull() === screen) {
-                        screen.selection = if (firstNew > 0) firstNew else 0
+                        // First page: start on the playing song if it's in this list.
+                        // Later pages ("More…"): start on the first new row as before.
+                        if (firstNew > 0 || !selectPlaying(screen)) screen.selection = firstNew
                         render()
                     }
                 }
@@ -575,9 +738,13 @@ class MainActivity : Activity() {
         // In a playlist every song is "in" it, so the saved-song marker would only add noise
         val inPlaylist = screen.playlist != null
         screen.rows += Row(
-            { (if (inPlaylist) "" else savedMark(Library.isSongSaved(t.url))) + "${t.title}\n   ${t.artist}$dur" },
+            {
+                val playing = if (player?.current?.url == t.url) "> " else ""
+                playing + (if (inPlaylist) "" else savedMark(Library.isSongSaved(t.url))) +
+                    "${t.title}\n   ${t.artist}$dur"
+            },
             Ref.Song(t)
-        ) { play(screen.tracks.toList(), pos) }
+        ) { play(screen.tracks.toList(), pos, screen.sourceKey) }
     }
 
     private fun addAlbumRow(screen: Screen, a: SavedRef) {
@@ -593,7 +760,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun play(tracks: List<Track>, start: Int) {
+    private fun play(tracks: List<Track>, start: Int, from: String? = null) {
         // Started (not just bound) so playback survives leaving the app
         startService(Intent(this, PlayerService::class.java))
         val svc = player
@@ -601,21 +768,24 @@ class MainActivity : Activity() {
             toast("Player not ready, try again")
             return
         }
-        svc.playQueue(tracks, start)
+        svc.playQueue(tracks, start, from)
     }
 
     private fun showQueue(replace: Boolean = false) {
         val svc = player
         val screen = Screen(QUEUE)
+        screen.sourceKey = svc?.source ?: QUEUE
         if (svc == null || svc.queue.isEmpty()) {
             screen.rows += Row("(nothing queued)") {}
         } else {
-            svc.queue.forEachIndexed { i, t ->
+            // Listed in play order, so with shuffle on it shows what's actually coming up
+            svc.order.forEach { i ->
+                val t = svc.queue[i]
                 val mark = if (i == svc.index) "> " else "   "
                 // Ref lets 1 save and 2 add-to-playlist work from the queue too
                 screen.rows += Row({ "$mark${t.title}\n   ${t.artist}" }, Ref.Song(t)) { svc.playIndex(i) }
             }
-            screen.selection = svc.index.coerceAtLeast(0)
+            screen.selection = svc.position.coerceAtLeast(0)
         }
         if (replace) {
             if (stack.lastOrNull()?.title != QUEUE) return
@@ -643,7 +813,8 @@ class MainActivity : Activity() {
                 val pos = svc.player.currentPosition / 1000
                 val len = if (t.durationSec > 0) t.durationSec else svc.player.duration.coerceAtLeast(0) / 1000
                 // Time first so a long title can't push it off the two-line header
-                "$state ${fmt(pos)} / ${fmt(len)}   (${svc.index + 1}/${svc.queue.size})\n${t.title} — ${t.artist}"
+                val mix = if (svc.shuffle) "  shuffle" else ""
+                "$state ${fmt(pos)} / ${fmt(len)}   (${svc.position + 1}/${svc.queue.size})$mix\n${t.title} — ${t.artist}"
             }
         }
     }
