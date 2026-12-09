@@ -2,7 +2,7 @@
 
 A text-only, D-pad driven YouTube Music player for keypad Android phones (built for a TCL Flip 2, Android 11).
 
-- No artwork, no thumbnails, no video: every screen is a list of text rows.
+- No artwork, no thumbnails, no video ensures fast performance. The focus is on the music, not the UI or graphics.
 - Audio-only playback in a background service, so music keeps playing with the phone closed.
 - No Google account, no API key, no Google Play Services.
 
